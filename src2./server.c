@@ -4,6 +4,7 @@
 // add error handling
 // make it work for files > 2 gigs
 // make it work for getting n through m bytes.
+// this adds a \n thats not originally in the file (I FIXED IT)
 
 int main()
 {
@@ -14,7 +15,7 @@ int main()
     // close file and free memory
     
     FILE* fptr;
-    fptr = fopen("text.txt","r");
+    fptr = fopen("small_file.txt","r");
 
     fseek(fptr, 0L, SEEK_END);
     long fileLength = ftell(fptr);
@@ -23,11 +24,23 @@ int main()
     char* text = malloc((size_t)(fileLength) + 1);
     
     size_t size = fread(text,1, fileLength, fptr);
-    text[size] = '\n';
+    text[size] = '\0';
     
-    printf(text);
+    //printf(text);
     fclose(fptr);
-    free(text);
     
+    FILE* f2ptr;
+    f2ptr = fopen("download.txt","w"); // should i use append mode?
+    fputs(text, f2ptr);
+
+    fclose(f2ptr);
+    free(text);
+    text = NULL;
+
     return 0;
 }
+
+// gets sent the name of the file the client wants to download.
+// gets sent the ip and bind info? for client
+// gets sent the section of the file thats wanted to be downloaded.
+// sends the file
