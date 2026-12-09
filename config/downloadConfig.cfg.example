@@ -1,0 +1,7 @@
+# Download settings for this peer (key = value)
+# threads: download threads per file; each thread downloads from a different peer
+threads = 4
+# segment_size: bytes per segment; the peer updates the tracker after each finished segment
+segment_size = 65536
+# chunk_delay_ms: pause after each 1024-byte request, simulating a slow link (0 = full speed)
+chunk_delay_ms = 0

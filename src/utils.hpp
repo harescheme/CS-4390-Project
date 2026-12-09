@@ -6,18 +6,16 @@
 #include <sstream>
 #include <string>
 #include <vector>
-#include <openssl/evp.h>
+#include <openssl/md5.h>
 
 std::vector<std::string> split_string(const std::string& str, char delimiter);
 
 std::string trim(const std::string& str);
 
-std::string lowercase(std::string text);
-
 std::string md5(const std::string& str);
-std::string file_md5(const std::string& path);
-bool parse_size(const std::string& text, size_t& value);
-std::vector<std::string> command_args(const std::string& line);
+
+// MD5 of a whole file, read in pieces; returns "" if the file cannot be read
+std::string md5_file(const std::string& path);
 
 std::string strip_brackets(std::string s);
 

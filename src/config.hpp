@@ -5,23 +5,23 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include <climits>
-#include <arpa/inet.h>
 
 #include "utils.hpp"
 
 struct peer_config {
-    // peer_client.cfg
+    // clientThreadConfig.cfg
     int tracker_port;
     std::string tracker_ip;
     int update_interval;
-    int download_workers = 4;
-    size_t segment_size = 1048576;
-    int retry_interval = 2;
 
-    // peer_server.cfg
+    // serverThreadConfig.cfg
     int listen_port;
     std::string shared_dir;
+
+    // downloadConfig.cfg (key = value)
+    int download_threads = 0;     // threads per download; each thread uses a different source peer
+    size_t segment_size = 0;      // bytes per segment; the tracker is updated after each segment
+    int chunk_delay_ms = 0;       // pause after each 1024-byte request (simulated link speed, 0 = none)
 };
 
 // Reads all non-empty lines of a config file. Returns false if it cannot be opened
@@ -57,32 +57,50 @@ inline bool load_peer_config(const std::string &client_path, const std::string &
         return false;
     }
 
-    size_t tracker_port, listen_port, interval;
-    in_addr ip{};
-    if (!parse_size(client_lines[0], tracker_port) || tracker_port == 0 || tracker_port > 65535 ||
-        !parse_size(server_lines[0], listen_port) || listen_port == 0 || listen_port > 65535 ||
-        !parse_size(client_lines.back(), interval) || interval == 0 || interval > INT_MAX ||
-        inet_pton(AF_INET, client_lines[1].c_str(), &ip) != 1) {
-        std::cerr << "Invalid port, IPv4 address, or update interval in config files" << std::endl;
+    try {
+        cfg.tracker_port = std::stoi(client_lines[0]);
+        cfg.tracker_ip = client_lines[1];
+        cfg.update_interval = std::stoi(client_lines.back());
+        cfg.listen_port = std::stoi(server_lines[0]);
+    } catch (...) {
+        std::cerr << "Invalid number in config files" << std::endl;
         return false;
     }
-    cfg.tracker_port = static_cast<int>(tracker_port);
-    cfg.tracker_ip = client_lines[1];
-    cfg.update_interval = static_cast<int>(interval);
-    cfg.listen_port = static_cast<int>(listen_port);
-    if (client_lines.size() != 3) {
-        size_t workers, segment, retry;
-        if (client_lines.size() != 6 || !parse_size(client_lines[2], workers) || workers < 1 || workers > 32 ||
-            !parse_size(client_lines[3], segment) || segment < 1024 || segment > 67108864 || segment % 1024 != 0 ||
-            !parse_size(client_lines[4], retry) || retry < 1 || retry > INT_MAX) {
-            std::cerr << "Invalid download workers, segment size, or retry interval" << std::endl;
-            return false;
-        }
-        cfg.download_workers = static_cast<int>(workers);
-        cfg.segment_size = segment;
-        cfg.retry_interval = static_cast<int>(retry);
-    }
     cfg.shared_dir = server_lines.back();
+    return true;
+}
+
+// Loads downloadConfig.cfg: "key = value" lines, '#' starts a comment. Returns false on any problem
+inline bool load_download_config(const std::string &path, peer_config &cfg) {
+    std::vector<std::string> lines;
+    if (!read_config_lines(path, lines)) {
+        return false;
+    }
+    try {
+        for (const std::string &line : lines) {
+            if (line[0] == '#') continue;
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) {
+                std::cerr << path << ": expected key = value, got: " << line << std::endl;
+                return false;
+            }
+            std::string key = trim(line.substr(0, eq)), value = trim(line.substr(eq + 1));
+            if (key == "threads") cfg.download_threads = std::stoi(value);
+            else if (key == "segment_size") cfg.segment_size = std::stoul(value);
+            else if (key == "chunk_delay_ms") cfg.chunk_delay_ms = std::stoi(value);
+            else {
+                std::cerr << path << ": unknown setting " << key << std::endl;
+                return false;
+            }
+        }
+    } catch (...) {
+        std::cerr << "Invalid number in " << path << std::endl;
+        return false;
+    }
+    if (cfg.download_threads < 1 || cfg.segment_size < 1024 || cfg.chunk_delay_ms < 0) {
+        std::cerr << path << " needs threads >= 1, segment_size >= 1024 and chunk_delay_ms >= 0" << std::endl;
+        return false;
+    }
     return true;
 }
 
