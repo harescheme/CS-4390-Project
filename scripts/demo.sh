@@ -81,10 +81,10 @@ wait_ready() {
     local deadline=$((SECONDS + STARTUP_TIMEOUT))
     while (( SECONDS < deadline )); do
         if ! kill -0 "$pid" 2>/dev/null; then
-            cat "$log" >&2
+            if [[ -f $log ]]; then cat "$log" >&2; fi
             exit 1
         fi
-        if grep -Fq -- "$message" "$log"; then
+        if [[ -f $log ]] && grep -Fq -- "$message" "$log"; then
             return
         fi
         sleep "$STARTUP_POLL"
@@ -97,6 +97,7 @@ report_downloads() {
     local number name key message
     for number in "${!peer_pids[@]}"; do
         if (( number <= 2 )); then continue; fi
+        if [[ ! -f $run_dir/peer$number/peer.log ]]; then continue; fi
         for name in "$small_name" "$large_name"; do
             key="$number/$name"
             if [[ -n ${completed_files[$key]:-} ]]; then continue; fi
