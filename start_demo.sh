@@ -10,6 +10,10 @@
 set -u
 cd "$(dirname "$0")"
 source ./demo.cfg
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--prepare" ]; }; then
+    echo "Usage: $0 [--prepare]"
+    exit 1
+fi
 
 ALL_PEERS="1 2 $SECOND_GROUP $THIRD_GROUP"
 DOWNLOADERS="$SECOND_GROUP $THIRD_GROUP"
@@ -24,7 +28,8 @@ stop_all() {
     PIDS=()
     TRACKER_PID=""
 }
-trap 'echo; stop_all; exit 0' INT TERM
+trap stop_all EXIT
+trap 'echo; exit 0' INT TERM
 
 say() { printf '[t=%3ds] %s\n' "$SECONDS" "$*"; }
 
@@ -96,6 +101,19 @@ done
 cp "demo_files/$SMALL_FILE" peer1/shared/
 cp "demo_files/$LARGE_FILE" peer2/shared/
 
+echo "Peer computer IP addresses: $(hostname -I)"
+echo "Tracker destination: $TRACKER_IP:$TRACKER_PORT"
+echo "Demo configuration:"
+cat demo.cfg
+echo "Peer1 shared folder:"
+ls -lh "peer1/shared/$SMALL_FILE"
+echo "Peer2 shared folder:"
+ls -lh "peer2/shared/$LARGE_FILE"
+if [ "${1:-}" = "--prepare" ]; then
+    echo "Preparation complete. Start the tracker, then run bash ./start_demo.sh."
+    exit 0
+fi
+
 # Tracker: started here only for a one-computer rehearsal (with no tracker files left from an earlier run)
 if [ "$START_TRACKER" = "yes" ]; then
     printf '%s\n%s\n%s\n' "$TRACKER_PORT" "$TRACKER_DIR" "$DEAD_PEER_TIMEOUT" > sconfig
@@ -141,6 +159,12 @@ done
 echo
 if [ "$REMAINING" -eq 0 ]; then
     say "all downloads finished; every peer has both files in its shared folder (MD5 checked)"
+    for n in $DOWNLOADERS; do
+        echo "Peer$n shared folder:"
+        ls -lh "peer$n/shared/$SMALL_FILE" "peer$n/shared/$LARGE_FILE"
+    done
+    echo "Original large file and Peer13 MD5 checksums:"
+    md5sum "demo_files/$LARGE_FILE" "peer13/shared/$LARGE_FILE"
 else
     say "$REMAINING download(s) did not finish; see logs/peerN.log"
 fi

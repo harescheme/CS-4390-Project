@@ -114,8 +114,9 @@ start_peer() {
     local dir="$run_dir/peer$number"
     local port=$((FIRST_PEER_PORT + number - 1))
     mkdir -p "$dir/shared"
-    printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$TRACKER_PORT" "$TRACKER_IP" "$DOWNLOAD_WORKERS" "$SEGMENT_SIZE" "$RETRY_INTERVAL" "$UPDATE_INTERVAL" > "$dir/peer_client.cfg"
-    printf '%s\nshared\n' "$port" > "$dir/peer_server.cfg"
+    printf '%s\n%s\n%s\n' "$TRACKER_PORT" "$TRACKER_IP" "$UPDATE_INTERVAL" > "$dir/clientThreadConfig.cfg"
+    printf 'threads = %s\nsegment_size = %s\nchunk_delay_ms = 0\n' "$DOWNLOAD_WORKERS" "$SEGMENT_SIZE" > "$dir/downloadConfig.cfg"
+    printf '%s\nshared\n' "$port" > "$dir/serverThreadConfig.cfg"
     { coproc PEER { cd "$dir" && exec "$project_dir/build/peer/peer" > peer.log 2>&1; }; } 2>/dev/null
     input_fd=${PEER[1]}
     output_fd=${PEER[0]}
@@ -152,7 +153,7 @@ echo "Finished copying $small_name."
 echo "Copying $large_name to Peer2's shared folder..."
 cp -- "$large_file" "$run_dir/peer2/shared/"
 echo "Finished copying $large_name."
-printf '%s\ntorrents\n%s\n' "$TRACKER_PORT" "$UPDATE_INTERVAL" > "$run_dir/tracker/tracker_server.cfg"
+printf '%s\ntorrents\n%s\n' "$TRACKER_PORT" "$UPDATE_INTERVAL" > "$run_dir/tracker/sconfig"
 echo "Logs and shared folders: $run_dir"
 start_time=$SECONDS
 (cd "$run_dir/tracker" && exec "$project_dir/build/tracker/tracker" > tracker.log 2>&1) &

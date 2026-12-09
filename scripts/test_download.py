@@ -101,8 +101,9 @@ def main():
             if data is not None:
                 (directory / 'shared/file.bin').write_bytes(data)
             number = port()
-            (directory / 'peer_client.cfg').write_text(f'{tracker_port}\n127.0.0.1\n4\n4096\n1\n60\n')
-            (directory / 'peer_server.cfg').write_text(f'{number}\nshared\n')
+            (directory / 'clientThreadConfig.cfg').write_text(f'{tracker_port}\n127.0.0.1\n60\n')
+            (directory / 'downloadConfig.cfg').write_text('threads = 4\nsegment_size = 4096\nchunk_delay_ms = 0\n')
+            (directory / 'serverThreadConfig.cfg').write_text(f'{number}\nshared\n')
             process = start('peer', directory)
             wait_for(lambda: request(number, '<GET missing 0 1>') == b'<GET ferr>\n')
             return process, directory, number
@@ -126,7 +127,7 @@ def main():
             return server, server.server_address[1]
 
         try:
-            (work / 'tracker_server.cfg').write_text(f'{tracker_port}\ntorrents\n120\n')
+            (work / 'sconfig').write_text(f'{tracker_port}\ntorrents\n120\n')
             start('tracker', work)
             wait_for(lambda: request(tracker_port, '<REQ LIST>') == b'<REP LIST 0>\n<REP LIST END>\n')
             seed1, _, seed_port1 = peer('seed1', DATA)
