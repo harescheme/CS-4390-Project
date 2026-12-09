@@ -1,4 +1,5 @@
 #include "socket_helper.hpp"
+#include <cerrno>
 
 // Constructor
 socket_reader::socket_reader(int connfd) : connfd(connfd) {
@@ -27,7 +28,9 @@ int socket_reader::read_line(std::string& line) {
 
 // Refreshes the internal buffer. Returns the number of bytes read, or < 0 for error
 int socket_reader::refresh_buffer() {
-    buffer_bytes = recv(connfd, buffer, BUFFER_SIZE - 1, 0);
+    do {
+        buffer_bytes = recv(connfd, buffer, BUFFER_SIZE, 0);
+    } while (buffer_bytes < 0 && errno == EINTR);
     if (buffer_bytes < 0) {
         std::cerr << "Error reading from socket" << std::endl;
         return buffer_bytes;
@@ -54,12 +57,13 @@ socket_writer::socket_writer(int connfd) : connfd(connfd) {}
 // Returns 0 on success, < 0 for error
 int socket_writer::flush() {
     std::string data = buffer.str();
-    ssize_t total_bytes_sent = 0;
+    size_t total_bytes_sent = 0;
     while (total_bytes_sent < data.size()) {
-        ssize_t bytes_sent = send(connfd, data.c_str() + total_bytes_sent, data.size() - total_bytes_sent, 0);
-        if (bytes_sent < 0) {
+        ssize_t bytes_sent = send(connfd, data.c_str() + total_bytes_sent, data.size() - total_bytes_sent, MSG_NOSIGNAL);
+        if (bytes_sent < 0 && errno == EINTR) continue;
+        if (bytes_sent <= 0) {
             std::cerr << "Error writing to socket" << std::endl;
-            return bytes_sent;
+            return -1;
         }
         total_bytes_sent += bytes_sent;
     }
@@ -70,3 +74,10 @@ int socket_writer::flush() {
     return 0;
 }
 
+
+// Bound waits when a remote peer stops responding, including connect() on Linux.
+void set_socket_timeout(int fd) {
+    timeval timeout{5, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+}

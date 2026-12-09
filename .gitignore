@@ -68,3 +68,6 @@ Testing/
 
 # vscode config files
 .vscode/
+# Local demo configuration
+/scripts/demo.cfg
+/scripts/demo_run/

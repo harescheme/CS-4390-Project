@@ -15,6 +15,8 @@
 
 // Utilities to help with reading from sockets
 
+void set_socket_timeout(int fd);
+
 constexpr int BUFFER_SIZE = 1024;
 
 class socket_reader {

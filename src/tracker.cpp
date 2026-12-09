@@ -1,202 +1,184 @@
-#include <iostream>
-#include <map>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <thread>
 
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-
+#include "config.hpp"
 #include "socket_helper.hpp"
 #include "trackerfile.hpp"
-#include "utils.hpp"
 
-// Tracker Server-ONLY handlers
+// One lock protects tracker read/modify/write operations across worker threads.
+static std::mutex tracker_mutex;
+static size_t peer_timeout = 900;
 
 enum response_status {
-    SUCCESS = 0,
-    FILE_ERROR = 1,
-    FAIL = 2
+    SUCCESS,
+    FILE_ERROR,
+    FAIL
 };
 
-response_status create_tracker_handler_helper(const std::vector<std::string>& args) {
-    tracker_file tfile;
-    tfile.filename = args[1];
-
-    if (fs::exists(get_tracker_file_path(tfile.filename))) {
-        std::cerr << "Tracker file already exists: " << tfile.filename << std::endl;
-        return FILE_ERROR;
-    }
-
-    if (!validate_filename(tfile.filename)) {
-        std::cerr << "Invalid filename: " << args[1] << std::endl;
-        return FAIL;
-    }
-    
-    if (!validate_filesize(args[2], tfile.filesize)) {
-        std::cerr << "Invalid filesize: " << args[2] << std::endl;
-        return FAIL;
-    }
-
-    tfile.description = args[3];
-    tfile.md5 = args[4];
-
-    if (!validate_md5(tfile.md5)) {
-        std::cerr << "Invalid MD5: " << args[4] << std::endl;
-        return FAIL;
-    }
-    
-    peer_tracker_file peer;
-    if (!validate_ip_address(args[5], peer.ip_address)) {
-        std::cerr << "Invalid IP address: " << args[5] << std::endl;
-        return FAIL;
-    }
-
-    if (!validate_port(args[6], peer.port)) {
-        std::cerr << "Invalid port: " << args[6] << std::endl;
-        return FAIL;
-    }
-
-    peer.timestamp = current_timestamp();
-    tfile.peers.push_back(peer);
-
-    if (!write_tracker_file(tfile.filename, tfile)) {
-        std::cerr << "Failed to write tracker file: " << tfile.filename << std::endl;
-        return FAIL;
-    }
-
-    return SUCCESS;
+static const char* status_text(response_status status) {
+    return status == SUCCESS ? "succ" : status == FILE_ERROR ? "ferr" : "fail";
 }
-void create_tracker_handler(int connfd, const std::vector<std::string>& args) {
-    // TODO implement create_tracker_handler
-    if (args.size() < 7) {
-        std::cerr << "Invalid number of arguments for createtracker" << std::endl;
-        return;
-    }
 
-    response_status status = create_tracker_handler_helper(args);
+static void reply(int connfd, const std::string& message) {
     socket_writer writer(connfd);
-    writer << "createtracker " << args[1] << ' ' << (status == SUCCESS ? "succ" : (status == FILE_ERROR ? "ferr" : "fail")) << '\n';
-    if (writer.flush()) {
-        std::cerr << "Failed to send response" << std::endl;
-    }
+    writer << '<' << message << ">\n";
+    writer.flush();
+}
+
+static bool remove_dead_peers(tracker_file& file) {
+    size_t now = current_timestamp();
+    auto old_size = file.peers.size();
+    file.peers.erase(
+        std::remove_if(file.peers.begin(), file.peers.end(), [&](const auto& peer) {
+            return now > peer.timestamp && now - peer.timestamp > peer_timeout;
+        }),
+        file.peers.end());
+    return old_size != file.peers.size();
+}
+
+response_status create_tracker_handler_helper(const std::vector<std::string>& args) {
+    if (args.size() != 7)
+        return FAIL;
+
+    tracker_file file;
+    peer_tracker_file peer;
+    file.filename = args[1];
+    file.description = args[3];
+    file.md5 = args[4];
+
+    if (!validate_filename(file.filename) || !validate_filesize(args[2], file.filesize) ||
+        !validate_md5(file.md5) || !validate_ip_address(args[5], peer.ip_address) ||
+        !validate_port(args[6], peer.port))
+        return FAIL;
+
+    peer.start_byte = 0;
+    peer.end_byte = file.filesize;
+    peer.timestamp = current_timestamp();
+    file.peers.push_back(peer);
+
+    std::lock_guard<std::mutex> lock(tracker_mutex);
+    if (fs::exists(get_tracker_file_path(file.filename)))
+        return FILE_ERROR;
+    return write_tracker_file(file.filename, file) ? SUCCESS : FAIL;
+}
+
+void create_tracker_handler(int connfd, const std::vector<std::string>& args) {
+    reply(connfd, std::string("createtracker ") + status_text(create_tracker_handler_helper(args)));
 }
 
 response_status update_tracker_handler_helper(const std::vector<std::string>& args) {
-    std::string filename = args[1];
-    if (!validate_filename(filename)) {
-        std::cerr << "Invalid filename: " << args[1] << std::endl;
+    if (args.size() != 6 || !validate_filename(args[1]))
         return FAIL;
-    }
 
     peer_tracker_file peer;
-    if (!validate_start_end_bytes(args[2], args[3], peer.start_byte, peer.end_byte)) {
-        std::cerr << "Invalid start or end byte: " << args[2] << ", " << args[3] << std::endl;
+    if (!validate_start_end_bytes(args[2], args[3], peer.start_byte, peer.end_byte) ||
+        !validate_ip_address(args[4], peer.ip_address) || !validate_port(args[5], peer.port))
         return FAIL;
-    }
-    
-    if (!validate_ip_address(args[4], peer.ip_address)) {
-        std::cerr << "Invalid IP address: " << args[4] << std::endl;
-        return FAIL;
-    }
-
-    if (!validate_port(args[5], peer.port)) {
-        std::cerr << "Invalid port: " << args[5] << std::endl;
-        return FAIL;
-    }
 
     peer.timestamp = current_timestamp();
-    tracker_file tfile;
-    if (!read_tracker_file(filename, tfile)) {
-        std::cerr << "Failed to read tracker file: " << filename << std::endl;
+
+    std::lock_guard<std::mutex> lock(tracker_mutex);
+    if (!fs::exists(get_tracker_file_path(args[1])))
         return FILE_ERROR;
-    }
 
-    // Check if peer already exists in the tracker file. If so, replace it.
-    auto it = std::find_if(tfile.peers.begin(), tfile.peers.end(), [&](const peer_tracker_file& p) {
-        return p.ip_address.s_addr == peer.ip_address.s_addr;
-    });
-    if (it == tfile.peers.end()) {
-        tfile.peers.push_back(peer);
-    }
-    else {
-        *it = peer;
-    }
-    
-    if (!write_tracker_file(filename, tfile)) {
-        std::cerr << "Failed to write tracker file: " << filename << std::endl;
+    tracker_file file;
+    if (!read_tracker_file(args[1], file) || peer.end_byte > file.filesize)
         return FAIL;
+
+    remove_dead_peers(file);
+
+    if (file.filesize > 0 && peer.start_byte == peer.end_byte) {
+        file.peers.erase(std::remove_if(file.peers.begin(), file.peers.end(), [&](const auto& existing) {
+            return existing.ip_address.s_addr == peer.ip_address.s_addr && existing.port == peer.port;
+        }), file.peers.end());
+        return write_tracker_file(args[1], file) ? SUCCESS : FAIL;
     }
 
-    return SUCCESS;
+    // Keep disjoint ranges and combine overlapping or adjacent ranges of the same peer.
+    // Also perform a refresh
+    for (auto& existing : file.peers) {
+        if (existing.ip_address.s_addr == peer.ip_address.s_addr && existing.port == peer.port)
+            existing.timestamp = peer.timestamp;
+    }
+
+    bool merged;
+    do {
+        merged = false;
+        for (auto it = file.peers.begin(); it != file.peers.end(); ++it) {
+            if (it->ip_address.s_addr == peer.ip_address.s_addr && it->port == peer.port &&
+                it->start_byte <= peer.end_byte && peer.start_byte <= it->end_byte) {
+                peer.start_byte = std::min(peer.start_byte, it->start_byte);
+                peer.end_byte = std::max(peer.end_byte, it->end_byte);
+                file.peers.erase(it);
+                merged = true;
+                break;
+            }
+        }
+    } while (merged);
+
+    file.peers.push_back(peer);
+    return write_tracker_file(args[1], file) ? SUCCESS : FAIL;
 }
-void update_tracker_handler(int connfd, const std::vector<std::string>& args) {
-    // TODO implement update_tracker_handler
-    if (args.size() < 6) {
-        std::cerr << "Invalid number of arguments for updatetracker" << std::endl;
-        return;
-    }
 
-    response_status status = update_tracker_handler_helper(args);
-    socket_writer writer(connfd);
-    writer << "updatetracker " << args[1] << ' ' << (status == SUCCESS ? "succ" : (status == FILE_ERROR ? "ferr" : "fail")) << '\n';
-    if (writer.flush()) {
-        std::cerr << "Failed to send response" << std::endl;
-    }
+void update_tracker_handler(int connfd, const std::vector<std::string>& args) {
+    std::string filename = args.size() > 1 ? args[1] : "unknown";
+    reply(connfd, "updatetracker " + filename + ' ' + status_text(update_tracker_handler_helper(args)));
 }
 
 void list_handler(int connfd, const std::vector<std::string>& args) {
-    // TODO implement list_handler
-    if (args.size() < 2 || args[1] != "LIST") {
-        std::cerr << "Invalid request for LIST" << std::endl;
+    if (args.size() != 2 || args[1] != "LIST") {
+        reply(connfd, "REP LIST fail");
         return;
     }
 
-    socket_writer writer(connfd);
-    std::vector<tracker_file> tracker_files = list_tracker_files();
-    
-    writer << "<REP LIST " << tracker_files.size() << ">\n";
-    int index = 1;
-    for (const auto& tfile : tracker_files) {
-        writer << index << ' ' << tfile.filename << ' ' << tfile.filesize << ' ' << tfile.md5 << '\n';
-        index++;
+    std::vector<tracker_file> files;
+    {
+        std::lock_guard<std::mutex> lock(tracker_mutex);
+        files = list_tracker_files();
+        for (auto& file : files) {
+            if (remove_dead_peers(file) && !write_tracker_file(file.filename, file)) {
+                reply(connfd, "REP LIST fail");
+                return;
+            }
+        }
     }
 
+    socket_writer writer(connfd);
+    writer << "<REP LIST " << files.size() << ">\n";
+    int index = 1;
+    for (const auto& file : files)
+        writer << '<' << index++ << ' ' << file.filename << ' ' << file.filesize << ' ' << file.md5 << ">\n";
     writer << "<REP LIST END>\n";
-    if (writer.flush()) {
-        std::cerr << "Failed to send response" << std::endl;
-    }
+    writer.flush();
 }
 
 void get_handler(int connfd, const std::vector<std::string>& args) {
-    // TODO implement get_handler
-    if (args.size() < 2) {
-        std::cerr << "Invalid number of arguments for GET" << std::endl;
+    if (args.size() != 2 || args[1].size() <= 6 || args[1].substr(args[1].size() - 6) != ".track") {
+        reply(connfd, "REP GET fail");
         return;
     }
 
-    if (args[1].size() < 6 || args[1].substr(args[1].size() - 6) != ".track") {
-        std::cerr << "Invalid tracker file name: " << args[1] << std::endl;
-        return;
+    tracker_file file;
+    {
+        std::lock_guard<std::mutex> lock(tracker_mutex);
+        if (!read_tracker_file(args[1].substr(0, args[1].size() - 6), file)) {
+            reply(connfd, "REP GET ferr");
+            return;
+        }
+        if (remove_dead_peers(file) && !write_tracker_file(file.filename, file)) {
+            reply(connfd, "REP GET fail");
+            return;
+        }
     }
 
+    std::string content = tracker_file_to_string(file);
     socket_writer writer(connfd);
-    tracker_file tfile;
-    writer << "<REP GET BEGIN>\n";
-    if (!read_tracker_file(args[1].substr(0, args[1].size() - 6), tfile)) {
-        std::cerr << "Failed to read tracker file: " << args[1] << std::endl;
-        return;
-    }
-
-    std::string tfile_str = tracker_file_to_string(tfile);
-    writer << tfile_str;
-    writer << "<REP GET END " << md5(tfile_str) << ">\n";
-    if (writer.flush()) {
-        std::cerr << "Failed to send response" << std::endl;
-    }
+    writer << "<REP GET BEGIN>\n" << content << "<REP GET END " << md5(content) << ">\n";
+    writer.flush();
 }
 
-// Handlers for each request
 static const std::map<std::string, std::function<void(int, const std::vector<std::string>&)>> handlers = {
     {"createtracker", create_tracker_handler},
     {"updatetracker", update_tracker_handler},
@@ -207,88 +189,80 @@ static const std::map<std::string, std::function<void(int, const std::vector<std
 static void handle_request(int connfd) {
     socket_reader reader(connfd);
     std::string line;
-    reader.read_line(line);
-    std::cout << "Received " << line << std::endl;
+    if (reader.read_line(line) < 0) return;
+    std::cout << "Received " << trim(line) << std::endl;
 
-    std::vector<std::string> args = split_string(strip_brackets(line), ' ');
-    if (args.empty()) {
-        std::cerr << "Empty request received" << std::endl;
-        return;
-    }
-    
-    auto it = handlers.find(args[0]);
-    if (it == handlers.end()) {
-        std::cerr << "Unknown request: " << args[0] << std::endl;
+    auto args = command_args(line);
+    auto handler = args.empty() ? handlers.end() : handlers.find(args[0]);
+    if (handler == handlers.end()) {
+        reply(connfd, "ERROR invalid");
         return;
     }
 
-    it->second(connfd, args);
+    handler->second(connfd, args);
 }
 
-
 int main() {
-    // tracker_dir stores tracker files
-    if (!fs::exists(tracker_dir)) {
-        fs::create_directory(tracker_dir);
+    std::vector<std::string> lines;
+    int port;
+    if (!read_config_lines("tracker_server.cfg", lines) || (lines.size() != 2 && lines.size() != 3) ||
+        !validate_port(lines[0], port) ||
+        (lines.size() == 3 && (!parse_size(lines[2], peer_timeout) || peer_timeout == 0))) {
+        std::cerr << "tracker_server.cfg needs: listen port, tracker directory, peer timeout in seconds" << std::endl;
+        return 1;
     }
 
-    // TODO change to configuration file
-    int port = 1234;
-    std::string ip_addr = "0.0.0.0";
+    tracker_dir = lines[1];
+    try {
+        fs::create_directories(tracker_dir);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << std::endl;
+        return 1;
+    }
 
-    // socket
-    // SOCK_STREAM is TCP, SOCK_DGRAM is UDP
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         std::cerr << "socket() failed" << std::endl;
         return 1;
     }
 
-    // bind
     int opt = 1;
-    // SO_REUSEADDR lets the program reuse IP:PORT after restart, should always be used
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    sockaddr_in addr {};
+
+    sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    if (!inet_aton(ip_addr.c_str(), &addr.sin_addr)) {
-        std::cerr << "Invalid IP address given" << std::endl;
-        return 1;
-    }
-    
-    // bind
-    if (bind(fd, (const sockaddr *) &addr, sizeof(addr))) {
-        std::cerr << "bind() failed" << std::endl;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) || listen(fd, SOMAXCONN)) {
+        std::cerr << "Cannot listen on port " << port << std::endl;
+        close(fd);
         return 1;
     }
 
-    // listen
-    if (listen(fd, SOMAXCONN)) {
-        std::cerr << "listen() failed" << std::endl;
-        return 1;
-    }
-    std::cerr << "Listening on port " << port << std::endl;
+    std::cout << "Listening on port " << port << std::endl;
 
     while (true) {
-        // accept
-        sockaddr_in client_addr {};
-        socklen_t addrlen = sizeof(client_addr);
-        int connfd = accept(fd, (sockaddr *) &client_addr, &addrlen);
+        int connfd = accept(fd, nullptr, nullptr);
         if (connfd < 0) {
-            std::cerr << "Error accepting connection" << std::endl;
+            std::cerr << "accept() failed" << std::endl;
             continue;
         }
 
-        // child process
-        // TODO switch to std::thread
-        if (fork() == 0) {
-            close(fd);  //child does not need listener
-            handle_request(connfd);
-            shutdown(connfd, SHUT_RDWR);  // shutdown the connection before closing
+        set_socket_timeout(connfd);
+        try {
+            std::thread([connfd]() {
+                try {
+                    handle_request(connfd);
+                } catch (const std::exception& e) {
+                    std::cerr << e.what() << std::endl;
+                    reply(connfd, "ERROR fail");
+                }
+                close(connfd);
+            }).detach();
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << std::endl;
             close(connfd);
-            exit(0);    // kill the process. child process all done with work
         }
-
-        close(connfd);
     }
 }
