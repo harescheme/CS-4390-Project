@@ -29,21 +29,21 @@ Use an address computer B can reach, for example `192.168.1.10`. With WSL, its p
 Build the program:
 
 ```bash
-make -f makefile
+make -f Makefile
 ```
 
-Create `sconfig` with the listening port, tracker directory, and dead-peer timeout, one per line:
+Edit `build/tracker/sconfig` with the listening port, tracker directory, and dead-peer timeout, one per line:
 
 ```bash
-printf '1234\ntorrents\n25\n' > sconfig
+printf '1234\ntorrents\n25\n' > build/tracker/sconfig
 ```
 
 Before each demo, stop any previous tracker with Ctrl+C, then clear its tracker files and start it:
 
 ```bash
-mkdir -p torrents
-rm -f -- torrents/*.track
-./tracker
+mkdir -p build/tracker/torrents
+rm -f -- build/tracker/torrents/*.track
+(cd build/tracker && ./tracker)
 ```
 
 Keep this terminal open. Allow incoming TCP port **1234** through computer A's firewall if required.
@@ -60,7 +60,7 @@ START_TRACKER=no
 
 Replace the example address with computer A's address. `127.0.0.1` would connect to computer B itself.
 
-The remote tracker reads its settings from computer A's `sconfig`. Changing `TRACKER_DIR` or `DEAD_PEER_TIMEOUT` in computer B's `demo.cfg` does not configure the remote tracker.
+The remote tracker reads its settings from computer A's `build/tracker/sconfig`. Changing `TRACKER_DIR` or `DEAD_PEER_TIMEOUT` in computer B's `demo.cfg` does not configure the remote tracker.
 
 Keep these settings for the required timeline:
 
@@ -90,14 +90,14 @@ Use these names exactly. The C++ programs read them from their working directory
 
 | File | Location | Format |
 |---|---|---|
-| `sconfig` | Tracker project root on computer A | Tracker port, tracker-file directory, dead-peer timeout, one per line |
-| `clientThreadConfig.cfg` | Each `peerN/` folder on computer B | Tracker port, tracker IP, update interval in seconds, one per line |
-| `serverThreadConfig.cfg` | Each `peerN/` folder on computer B | Peer listening port, shared folder, one per line |
-| `downloadConfig.cfg` | Each `peerN/` folder on computer B | Download settings as `key = value` |
+| `sconfig` | `build/tracker/` on computer A, or `demo_run/tracker/` for a local rehearsal | Tracker port, tracker-file directory, dead-peer timeout, one per line |
+| `clientThreadConfig.cfg` | Each `demo_run/peerN/` folder on computer B | Tracker port, tracker IP, update interval in seconds, one per line |
+| `serverThreadConfig.cfg` | Each `demo_run/peerN/` folder on computer B | Peer listening port, shared folder, one per line |
+| `downloadConfig.cfg` | Each `demo_run/peerN/` folder on computer B | Download settings as `key = value` |
 
-Examples are in `config/` with `.example` appended to each filename. The demo script writes the peer configs automatically. A peer obtains its own IP automatically, so its own IP is not stored in these files.
+Examples are in `config/` with `.example` appended to each filename. `make` creates `build/tracker/sconfig` from its example if missing and preserves later edits. No root-level `sconfig` is needed. The demo script writes the peer configs automatically. A peer obtains its own IP automatically, so its own IP is not stored in these files.
 
-For a manual peer run, enter that peer's directory and run `./peer` after configuring its files.
+For a manual peer run, enter `demo_run/peerN/` and run `../../build/peer/peer` after configuring its files.
 
 ## 3. Choose the shared files and transfer settings
 
@@ -133,6 +133,8 @@ The peers must collectively obtain every part of the large file before the origi
 bash ./start_demo.sh
 ```
 
+Compiled programs stay in `build/`. All demo peer folders, logs, and the optional local tracker run under ignored `demo_run/`. The script remains in the project root and can be launched from any working directory. Original shared files stay in `demo_files/`.
+
 The script builds the programs, prepares the files, recreates each peer's `shared` and `cache` folders, writes its configuration, and checks the tracker connection. Previous downloaded files and progress in those peer folders are cleared.
 
 Once preparation finishes, the clock starts:
@@ -150,16 +152,16 @@ The terminal shows peer activity and a final summary with each file's elapsed ti
 
 On computer B:
 
-- Downloaded files are in `peerN/shared/`.
-- Peer details are in `logs/peerN.log`.
-- Build output is in `logs/build.log`.
-- Incomplete download records remain in `peerN/cache/` until completion or the next demo run.
+- Downloaded files are in `demo_run/peerN/shared/`.
+- Peer details are in `demo_run/logs/peerN.log`.
+- Build output is in `demo_run/logs/build.log`.
+- Incomplete download records remain in `demo_run/peerN/cache/` until completion or the next demo run.
 
 For example:
 
 ```bash
-tail -f logs/peer9.log
-md5sum demo_files/large.bin peer9/shared/large.bin
+tail -f demo_run/logs/peer9.log
+md5sum demo_files/large.bin demo_run/peer9/shared/large.bin
 ```
 
 Use your configured large filename. Matching hashes confirm that peer's copy matches the original.
@@ -175,7 +177,7 @@ Run every command from the project root on the specified computer. Second termin
 ### 1. Computer A: build and show its IP
 
 ```bash
-make -f makefile
+make -f Makefile
 hostname -I
 ```
 
@@ -186,11 +188,11 @@ Write down the reachable LAN IP, for example `192.168.1.10`.
 Stop any previous tracker first with Ctrl+C.
 
 ```bash
-printf '1234\ntorrents\n25\n' > sconfig
-mkdir -p torrents
-rm -f -- torrents/*.track
-cat sconfig
-ls -la torrents
+printf '1234\ntorrents\n25\n' > build/tracker/sconfig
+mkdir -p build/tracker/torrents
+rm -f -- build/tracker/torrents/*.track
+cat build/tracker/sconfig
+ls -la build/tracker/torrents
 ```
 
 ### 3. Computer B: configure and prepare the peers
@@ -218,7 +220,7 @@ This builds the programs and shows the config and files in Peer1 and Peer2's sha
 ### 4. Computer A: start the tracker
 
 ```bash
-./tracker
+(cd build/tracker && ./tracker)
 ```
 
 Leave this terminal running.
@@ -236,8 +238,8 @@ Keep this terminal visible for registration messages, peer launches at 30 and 90
 After the two `createtracker` messages appear, use a second terminal:
 
 ```bash
-ls -lh torrents/*.track
-cat torrents/*.track
+ls -lh build/tracker/torrents/*.track
+cat build/tracker/torrents/*.track
 ```
 
 ### 7. Computer B: show downloaded files and matching checksums
@@ -249,10 +251,10 @@ source ./demo.cfg
 
 for n in {3..13}; do
     echo "Peer$n shared folder:"
-    ls -lh "peer$n/shared/$SMALL_FILE" "peer$n/shared/$LARGE_FILE"
+    ls -lh "demo_run/peer$n/shared/$SMALL_FILE" "demo_run/peer$n/shared/$LARGE_FILE"
 done
 
-md5sum "demo_files/$LARGE_FILE" "peer13/shared/$LARGE_FILE"
+md5sum "demo_files/$LARGE_FILE" "demo_run/peer13/shared/$LARGE_FILE"
 ```
 
 The final two checksum values must match. The script also prints these file listings and checksum evidence automatically when all downloads finish.

@@ -1,29 +1,31 @@
-CXX ?= g++
-CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -pthread
-LDLIBS += -lcrypto
+CXX      := g++
+CXXFLAGS := -std=c++17 -Wall -Wextra -Wpedantic -Wno-deprecated-declarations -pthread
+LDLIBS   := -lcrypto
 
-TRACKER := build/tracker/tracker
-PEER := build/peer/peer
-COMMON_SOURCES := src/socket_helper.cpp src/utils.cpp
-TRACKER_SOURCES := src/tracker.cpp src/trackerfile.cpp $(COMMON_SOURCES)
-PEER_SOURCES := src/peer.cpp src/trackerfile.cpp $(COMMON_SOURCES)
-HEADERS := src/*.hpp
+COMMON_SOURCES  := src/socket_helper.cpp src/utils.cpp src/trackerfile.cpp
+TRACKER_SOURCES := src/tracker.cpp $(COMMON_SOURCES)
+PEER_SOURCES    := src/peer.cpp $(COMMON_SOURCES)
+HEADERS         := $(wildcard src/*.hpp)
 
 .PHONY: all tracker peer clean
 
 all: tracker peer
 
-tracker: $(TRACKER)
+tracker: build/tracker/tracker build/tracker/sconfig
 
-peer: $(PEER)
+peer: build/peer/peer
 
-$(TRACKER): $(TRACKER_SOURCES) $(HEADERS)
-	@mkdir -p $(@D)
+build/tracker/tracker: $(TRACKER_SOURCES) $(HEADERS)
+	@mkdir -p build/tracker
 	$(CXX) $(CXXFLAGS) $(TRACKER_SOURCES) $(LDLIBS) -o $@
 
-$(PEER): $(PEER_SOURCES) $(HEADERS)
-	@mkdir -p $(@D)
+build/tracker/sconfig: config/sconfig.example
+	@mkdir -p build/tracker
+	@test -f $@ || cp $< $@
+
+build/peer/peer: $(PEER_SOURCES) $(HEADERS)
+	@mkdir -p build/peer
 	$(CXX) $(CXXFLAGS) $(PEER_SOURCES) $(LDLIBS) -o $@
 
 clean:
-	rm -f $(TRACKER) $(PEER)
+	rm -rf build

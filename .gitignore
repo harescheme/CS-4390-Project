@@ -71,3 +71,10 @@ Testing/
 # Local demo configuration
 /scripts/demo.cfg
 /scripts/demo_run/
+
+# Demo runtime files
+/demo_run/
+/peer[0-9]*/
+/tracker
+/sconfig
+/logs/
