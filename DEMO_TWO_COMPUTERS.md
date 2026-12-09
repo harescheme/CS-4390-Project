@@ -231,7 +231,7 @@ Leave this terminal running.
 bash ./start_demo.sh
 ```
 
-Keep this terminal visible for registration messages, peer launches at 30 and 90 seconds, segment transfers with their source peer, and seed termination messages.
+Keep this terminal visible for registration messages, peer launches at 30 and 90 seconds, and seed termination messages. Segment transfers and their source peers are logged in `demo_run/logs/peerN.log`. To show them for a peer, run `tail -f demo_run/logs/peer3.log` in a second terminal.
 
 ### 6. Computer A: show the created tracker files
 
@@ -267,7 +267,7 @@ Press **Ctrl+C in computer B's demo terminal**, then **Ctrl+C in computer A's tr
 
 - **Tracker:** stores file metadata, peer endpoints, available byte ranges, and timestamps. File data travels directly between peers.
 - **Discovery:** LIST finds files and GET retrieves a tracker whose checksum is verified before use.
-- **Downloads:** workers fetch different segments from different available peers. Each request is at most 1024 bytes. Newest timestamps are preferred, with starting segments spread between peers to preserve coverage when seeds leave.
+- **Downloads:** workers fetch different segments from different available peers. Each request is at most 1024 bytes. Each download independently shuffles its segment order and prefers sources with the newest timestamps. Random ordering reduces synchronized requests but does not guarantee every segment survives seed termination.
 - **Sharing updates:** completed segments are advertised immediately. Periodic updates refresh availability and incomplete downloads' peer lists.
 - **Failures:** failed peers are temporarily skipped while workers try other sources. The tracker removes peers whose updates expire.
 - **Restart:** cached trackers and progress records allow incomplete downloads to resume.
@@ -276,4 +276,4 @@ Press **Ctrl+C in computer B's demo terminal**, then **Ctrl+C in computer A's tr
 
 ### Rehearsal result
 
-A local rehearsal with the normal 0/30/90-second timeline, 6,912,871-byte large file, two download threads and a 25 ms chunk delay completed all 22 downloads after stopping the original seeds. Peers 3–8 took 94–95 seconds for the large file, and peers 9–13 took 89 seconds. All final checksum checks passed. Repeat the rehearsal on the actual two computers because network and disk performance can change these times.
+A local test with shuffled segment orders and the normal 0/30/90-second timeline still lost access to large-file segments when the seeds stopped. All small-file downloads finished, but the large-file downloads stalled. Randomization alone does not ensure that the remaining peers collectively retain every segment. Resolve that coverage issue before relying on the final demo.

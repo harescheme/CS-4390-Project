@@ -1,10 +1,8 @@
 // Peer program: shares files with other peers and downloads files from them.
 //
 //  - A server thread answers <GET filename start end> requests from other peers (at most 1024 bytes each).
-//  - Downloads split a file into segments and go through them in order, starting at the segment the fewest
-//    peers have (so peers that start together fetch different parts) and wrapping around. Each segment is
-//    fetched in 1024-byte chunks from the peer with the newest timestamp; several threads run at once,
-//    each on a different peer.
+//  - Each download shuffles its segment order independently. Segments are fetched in 1024-byte chunks
+//    from the peer with the newest timestamp. Several threads run at once, each on a different peer.
 //  - A periodic thread sends updatetracker for every shared file and refreshes the tracker files of
 //    incomplete downloads.
 //  - Commands can be typed at the prompt, or run automatically with --share / --get (used by the starter script).
@@ -17,6 +15,8 @@
 #include <map>
 #include <set>
 #include <algorithm>
+#include <numeric>
+#include <random>
 #include <tuple>
 #include <atomic>
 #include <chrono>
@@ -79,7 +79,7 @@ struct download_state {
     std::map<std::string, int> in_use;        // "ip:port" -> number of threads using it (0 or 1)
     std::map<std::string, long long> retry_after;   // "ip:port" -> time a failed peer may be tried again
     bool finished = false;
-    size_t start_seg = 0;                     // where this peer's pass through the segments begins
+    std::vector<size_t> segment_order;
     size_t waiting_logged_for = SIZE_MAX;     // segment we last printed "waiting for a peer" about
 
     std::mutex update_mtx;                    // keeps updatetracker messages in order
@@ -427,7 +427,7 @@ static bool fetch_segment(const std::string &ip, int port, const std::string &fi
     return ok;
 }
 
-// One download thread: goes through the segments in order from start_seg and takes the first unfinished one
+// One download thread takes the first unfinished segment in shuffled order
 // that a free peer has, downloads it from the peer with the newest timestamp that has it and that no other
 // thread is using, writes it, and reports to the tracker
 static void download_worker(std::shared_ptr<download_state> st) {
@@ -442,7 +442,7 @@ static void download_worker(std::shared_ptr<download_state> st) {
             size_t first_open = SIZE_MAX;   // first segment in order that nobody is working on
             bool first_has_holder = false;
             for (size_t k = 0; k < st->num_segments && seg == SIZE_MAX; k++) {
-                size_t candidate = (st->start_seg + k) % st->num_segments;
+                size_t candidate = st->segment_order[k];
                 if (st->done[candidate] || st->in_flight[candidate]) continue;
 
                 const peer_tracker_file *best = nullptr;
@@ -484,7 +484,7 @@ static void download_worker(std::shared_ptr<download_state> st) {
         {
             // Same form as the demo guidelines: "Peer5 downloading 1024 to 2048 bytes of movie1.avi from <ip> <port>"
             std::lock_guard<std::mutex> lock(log_mutex);
-            std::cout << peer_name << " downloading " << start << " to " << end << " bytes of " << st->filename
+            std::cerr << peer_name << " downloading " << start << " to " << end << " bytes of " << st->filename
                       << " from " << ip << " " << source.port << std::endl;
         }
 
@@ -561,28 +561,6 @@ static void set_download_peers(download_state &st, const tracker_file &tfile) {
     }
 }
 
-// Picks where this peer starts going through the segments: among the segments the fewest other peers have,
-// the one nearest a point derived from this peer's port. Peers that start at the same time see the same
-// tracker data, so the port spreads them over the file and each fetches a different part from the seed
-static size_t choose_start_segment(const download_state &st) {
-    std::vector<int> holders(st.num_segments, 0);
-    for (const peer_tracker_file &p : st.peers) {
-        for (size_t seg = 0; seg < st.num_segments; seg++) {
-            if (p.start_byte <= segment_start(st, seg) && p.end_byte >= segment_end(st, seg)) holders[seg]++;
-        }
-    }
-    int fewest = *std::min_element(holders.begin(), holders.end());
-
-    const double golden = 0.6180339887498949;   // spreads consecutive ports evenly over [0, 1)
-    double spot = config.listen_port * golden;
-    size_t preferred = static_cast<size_t>((spot - static_cast<long long>(spot)) * st.num_segments);
-    for (size_t k = 0; k < st.num_segments; k++) {
-        size_t seg = (preferred + k) % st.num_segments;
-        if (holders[seg] == fewest) return seg;
-    }
-    return 0;
-}
-
 // Starts (or resumes) downloading the file described by cache/<file>.track, in the background
 static void start_download(const std::string &filename) {
     fs::path track_path = cache_dir / (filename + ".track");
@@ -612,7 +590,10 @@ static void start_download(const std::string &filename) {
     st->done.assign(st->num_segments, false);
     st->in_flight.assign(st->num_segments, false);
     set_download_peers(*st, tfile);
-    st->start_seg = choose_start_segment(*st);
+    st->segment_order.resize(st->num_segments);
+    std::iota(st->segment_order.begin(), st->segment_order.end(), size_t(0));
+    std::mt19937 random(std::random_device{}());
+    std::shuffle(st->segment_order.begin(), st->segment_order.end(), random);
 
     std::error_code ec;
     bool have_file = fs::exists(st->out_path, ec) && fs::file_size(st->out_path, ec) == st->filesize;
@@ -657,7 +638,7 @@ static void start_download(const std::string &filename) {
     } else {
         log_detail("starting download of " + filename + " (" + std::to_string(st->filesize) + " bytes, " +
                  std::to_string(st->num_segments) + " segment(s), starting at byte " +
-                 std::to_string(segment_start(*st, st->start_seg)) + ")");
+                 std::to_string(segment_start(*st, st->segment_order.empty() ? 0 : st->segment_order.front())) + ")");
     }
     std::thread(run_download, st).detach();
 }
